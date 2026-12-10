@@ -7,7 +7,8 @@
     "migrate": "tsx src/db/migrate.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "github:search": "tsx src/github/cli.ts"
+    "github:search": "tsx src/github/cli.ts",
+    "poll": "tsx src/poller/main.ts"
   },
   "dependencies": {
     "dotenv": "^18.0.10",
