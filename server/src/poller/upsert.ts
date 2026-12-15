@@ -1,9 +1,8 @@
-import type pg from "pg";
+import type { Db } from "../db/types.js";
 import type { GitHubIssue } from "../github/client.js";
 import type { FilterCombo, SubscriptionPrefs } from "./filters.js";
 
-// Anything with a .query(sql, params) method: the pool in production, or a stand-in in tests.
-export type Db = Pick<pg.Pool, "query">;
+export type { Db };
 
 export interface FilterRow extends FilterCombo {
   id: string; // BIGSERIAL comes back from pg as a string

@@ -12,6 +12,9 @@ const schema = z.object({
   EMAIL_FROM: z.string().default("onboarding@resend.dev"),
   BASE_URL: z.string().default("http://localhost:3000"),
   PORT: z.coerce.number().default(3000),
+  // How many reverse proxies sit in front of the app (0 locally, 1 on Render/Fly).
+  // Needed so the rate limiter sees the real client IP, not the proxy's.
+  TRUST_PROXY: z.coerce.number().int().min(0).default(0),
 });
 
 const parsed = schema.safeParse(process.env);
