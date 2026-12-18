@@ -5,6 +5,7 @@ export interface EmailMessage {
   subject: string;
   html: string;
   text: string; // plain-text alternative: better deliverability, and some people prefer it
+  headers?: Record<string, string>; // e.g. List-Unsubscribe
 }
 
 // The rest of the app only knows this function type, never Resend itself.
@@ -22,6 +23,7 @@ export function createResendSender(apiKey: string, from: string): SendEmail {
       subject: message.subject,
       html: message.html,
       text: message.text,
+      headers: message.headers,
     });
     if (error) throw new Error(`Resend error (${error.name}): ${error.message}`);
   };

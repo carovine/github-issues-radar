@@ -10,7 +10,8 @@
     "github:search": "tsx src/github/cli.ts",
     "poll": "tsx src/poller/main.ts",
     "dev": "tsx watch src/api/server.ts",
-    "start": "tsx src/api/server.ts"
+    "start": "tsx src/api/server.ts",
+    "notify": "tsx src/notifier/main.ts"
   },
   "dependencies": {
     "dotenv": "^18.0.10",

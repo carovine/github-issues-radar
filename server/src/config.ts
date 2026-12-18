@@ -26,10 +26,3 @@ if (!parsed.success) {
 }
 
 export const config = parsed.data;
-
-// Values the logger must never print (used by logger.ts to redact).
-export const secretValues: string[] = [
-  config.DATABASE_URL,
-  config.GITHUB_TOKEN,
-  config.RESEND_API_KEY,
-].filter((v): v is string => Boolean(v));

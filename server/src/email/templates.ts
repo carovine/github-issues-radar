@@ -7,7 +7,14 @@ export function buildConfirmUrl(baseUrl: string, token: string): string {
   return `${base(baseUrl)}/api/confirm?token=${encodeURIComponent(token)}`;
 }
 
+// The link people CLICK: a page of the web app that shows an "Unsubscribe" button.
+// (Clicking only opens the page; the button sends the POST. See routes/unsubscribe.ts.)
 export function buildUnsubscribeUrl(baseUrl: string, token: string): string {
+  return `${base(baseUrl)}/unsubscribe?token=${encodeURIComponent(token)}`;
+}
+
+// The URL mail providers POST to for one-click unsubscribe (goes in the List-Unsubscribe header).
+export function buildUnsubscribeApiUrl(baseUrl: string, token: string): string {
   return `${base(baseUrl)}/api/unsubscribe?token=${encodeURIComponent(token)}`;
 }
 
