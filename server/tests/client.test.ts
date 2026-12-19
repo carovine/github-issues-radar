@@ -130,3 +130,54 @@ describe("GitHub client", () => {
     await expect(client.searchPage(filter)).rejects.toBeInstanceOf(GitHubError);
   });
 });
+
+describe("GitHub client: getIssueStatus", () => {
+  const coreHeaders = (remaining: number, reset: number) => ({ ...rateHeaders(remaining, reset), "x-ratelimit-resource": "core" });
+
+  it("reports open/closed and whether anyone is assigned", async () => {
+    const bodies = [
+      { state: "open", assignee: null, assignees: [] },
+      { state: "open", assignee: { login: "dev" }, assignees: [{ login: "dev" }] },
+      { state: "closed", assignee: null, assignees: [] },
+    ];
+    const fetchFn = vi.fn();
+    for (const b of bodies) fetchFn.mockResolvedValueOnce(respond(b, 200, coreHeaders(4999, NOW_S + 3600)));
+    const { client } = makeClient(fetchFn as unknown as typeof fetch);
+
+    expect(await client.getIssueStatus("octo/repo", 1)).toEqual({ state: "open", assigned: false });
+    expect(await client.getIssueStatus("octo/repo", 2)).toEqual({ state: "open", assigned: true });
+    expect(await client.getIssueStatus("octo/repo", 3)).toEqual({ state: "closed", assigned: false });
+    expect(fetchFn.mock.calls[0][0]).toBe("https://api.github.com/repos/octo/repo/issues/1");
+  });
+
+  it("returns null when the issue no longer exists", async () => {
+    const fetchFn = vi.fn(async () => respond({ message: "Not Found" }, 404));
+    const { client } = makeClient(fetchFn as unknown as typeof fetch);
+    expect(await client.getIssueStatus("octo/repo", 1)).toBeNull();
+  });
+
+  it("refuses a malformed repo name or issue number", async () => {
+    const fetchFn = vi.fn();
+    const { client } = makeClient(fetchFn as unknown as typeof fetch);
+    await expect(client.getIssueStatus("not a repo", 1)).rejects.toThrow();
+    await expect(client.getIssueStatus("octo/repo/../x", 1)).rejects.toThrow();
+    await expect(client.getIssueStatus("octo/repo", 0)).rejects.toThrow();
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("tracks search and ordinary API quotas separately", async () => {
+    const fetchFn = vi
+      .fn()
+      .mockResolvedValueOnce(respond(page([1]), 200, rateHeaders(0, NOW_S + 50))) //      search quota now EMPTY
+      .mockResolvedValueOnce(respond({ state: "open", assignees: [] }, 200, coreHeaders(4999, NOW_S + 3600)))
+      .mockResolvedValueOnce(respond(page([2]), 200, rateHeaders(29, NOW_S + 110)));
+    const { client, sleepFn } = makeClient(fetchFn as unknown as typeof fetch);
+
+    await client.searchPage(filter);
+    await client.getIssueStatus("octo/repo", 1);
+    expect(sleepFn).not.toHaveBeenCalled(); // an empty search quota must not delay an ordinary request
+
+    await client.searchPage(filter);
+    expect(sleepFn).toHaveBeenCalledTimes(1); // but it does delay the next SEARCH
+  });
+});

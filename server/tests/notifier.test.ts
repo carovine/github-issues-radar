@@ -4,7 +4,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { DbPool } from "../src/db/types.js";
 import type { EmailMessage, SendEmail } from "../src/email/resend.js";
-import { runNotifier } from "../src/notifier/index.js";
+import { runNotifier, type NotifierDeps } from "../src/notifier/index.js";
 
 // These tests need a real Postgres, because the "never send twice" guarantee lives in
 // SQL (the anti-join and the primary key). They only run when TEST_DATABASE_URL is set:
@@ -30,7 +30,8 @@ describe.skipIf(!url)("notifier (database)", () => {
 
   const now = new Date("2026-12-10T12:00:00Z");
   const hoursAgo = (h: number) => new Date(now.getTime() - h * 3600_000);
-  const run = () => runNotifier({ db, sendEmail, baseUrl: "https://radar.test", now: () => now });
+  const run = (checkFreshness?: NotifierDeps["checkFreshness"]) =>
+    runNotifier({ db, sendEmail, baseUrl: "https://radar.test", now: () => now, checkFreshness });
 
   let nextGithubId = 1;
   async function addIssue(o: { title: string; language: string; labels: string[]; createdAt: Date }) {
@@ -179,5 +180,53 @@ describe.skipIf(!url)("notifier (database)", () => {
 
     expect(outbox[0].text).toContain("https://radar.test/unsubscribe?token=");
     expect(outbox[0].headers?.["List-Unsubscribe"]).toMatch(/^<https:\/\/radar\.test\/api\/unsubscribe\?token=/);
+  });
+  describe("freshness check", () => {
+    const idOf = async (title: string) => (await client.query("SELECT id FROM issues WHERE title = $1", [title])).rows[0].id as string;
+
+    it("leaves out issues that were closed or assigned since polling, but still records them", async () => {
+      await addSub({ email: "a@x.com", languages: ["python"], labels: ["bug"] });
+      await addIssue({ title: "still open", language: "python", labels: ["bug"], createdAt: hoursAgo(1) });
+      await addIssue({ title: "taken", language: "python", labels: ["bug"], createdAt: hoursAgo(2) });
+      const takenId = await idOf("taken");
+      const check: NonNullable<NotifierDeps["checkFreshness"]> = async (i) => (i.id === takenId ? "unavailable" : "available");
+
+      const summary = await run(check);
+
+      expect(titlesIn(outbox[0])).toEqual(["still open"]);
+      expect(summary).toMatchObject({ issuesSent: 1, issuesDropped: 1 });
+      expect(await sentCount()).toBe(2); // the dropped one counts as handled, so it won't come back
+
+      await run(check);
+      expect(outbox).toHaveLength(1);
+    });
+
+    it("sends an issue anyway when the check could not be completed", async () => {
+      await addSub({ email: "a@x.com", languages: ["python"], labels: ["bug"] });
+      await addIssue({ title: "unverified", language: "python", labels: ["bug"], createdAt: hoursAgo(1) });
+
+      await run(async () => "unknown");
+
+      expect(titlesIn(outbox[0])).toEqual(["unverified"]);
+    });
+
+    it("sends no email when every issue is gone, and never looks at them again", async () => {
+      await addSub({ email: "a@x.com", languages: ["python"], labels: ["bug"] });
+      await addIssue({ title: "gone 1", language: "python", labels: ["bug"], createdAt: hoursAgo(1) });
+      await addIssue({ title: "gone 2", language: "python", labels: ["bug"], createdAt: hoursAgo(2) });
+      let lookups = 0;
+      const check = async () => {
+        lookups++;
+        return "unavailable" as const;
+      };
+
+      const first = await run(check);
+      const second = await run(check);
+
+      expect(outbox).toHaveLength(0);
+      expect(first).toMatchObject({ emailsSent: 0, issuesDropped: 2 });
+      expect(lookups).toBe(2); // checked in the first run only
+      expect(second.issuesDropped).toBe(0);
+    });
   });
 });

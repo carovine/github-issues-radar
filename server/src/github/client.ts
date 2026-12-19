@@ -33,6 +33,12 @@ export interface SearchAllResult {
   rateLimit: RateLimit | null;
 }
 
+// What the notifier's freshness check needs to know about one issue.
+export interface IssueStatus {
+  state: "open" | "closed";
+  assigned: boolean;
+}
+
 export class GitHubError extends Error {
   constructor(message: string, public readonly status: number) {
     super(message);
@@ -112,8 +118,11 @@ export function createGitHubClient(options: ClientOptions = {}) {
   const maxWaitMs = options.maxWaitMs ?? 90_000;
   const log = options.logger ?? silent;
 
-  // What the last response told us about our remaining quota.
-  let lastRateLimit: RateLimit | null = null;
+  // What the last response told us about our remaining quota, kept PER BUCKET: GitHub counts
+  // search requests (30/min) and ordinary API requests (5000/hour) separately, so running
+  // out of one must not block the other.
+  const lastRateLimits = new Map<string, RateLimit>();
+  const bucketOf = (url: string) => (url.includes("/search/") ? "search" : "core");
 
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
@@ -125,7 +134,7 @@ export function createGitHubClient(options: ClientOptions = {}) {
   const msUntil = (date: Date) => Math.max(0, date.getTime() - now()) + BUFFER_MS;
 
   // Sleep, or give up if the wait is longer than we allow.
-  async function waitFor(ms: number, reason: string): Promise<void> {
+  async function waitFor(ms: number, reason: string, bucket: string): Promise<void> {
     if (ms > maxWaitMs) {
       throw new RateLimitError(
         `Rate limited (${reason}); would need to wait ${Math.ceil(ms / 1000)}s, more than the allowed ${maxWaitMs / 1000}s`,
@@ -134,7 +143,7 @@ export function createGitHubClient(options: ClientOptions = {}) {
     }
     log.warn(`rate limit: sleeping ${Math.ceil(ms / 1000)}s (${reason})`);
     await sleep(ms);
-    lastRateLimit = null; // a new window has started; forget the old numbers
+    lastRateLimits.delete(bucket); // a new window has started; forget the old numbers
   }
 
   // Two kinds of "slow down":
@@ -164,14 +173,16 @@ export function createGitHubClient(options: ClientOptions = {}) {
   async function request(url: string): Promise<{ body: unknown; rateLimit: RateLimit | null }> {
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       // Proactive: if the last response said we have nothing left, don't even try.
-      if (lastRateLimit && lastRateLimit.remaining <= 0) {
-        await waitFor(msUntil(lastRateLimit.resetAt), "quota exhausted");
+      const bucket = bucketOf(url);
+      const last = lastRateLimits.get(bucket);
+      if (last && last.remaining <= 0) {
+        await waitFor(msUntil(last.resetAt), "quota exhausted", bucket);
       }
 
       const res = await fetchFn(url, { headers });
       const rateLimit = parseRateLimit(res.headers);
       if (rateLimit) {
-        lastRateLimit = rateLimit;
+        lastRateLimits.set(bucket, rateLimit);
         log.info(
           `GitHub ${res.status}: ${rateLimit.remaining}/${rateLimit.limit} ${rateLimit.resource} requests left, resets ${rateLimit.resetAt.toISOString()}`,
         );
@@ -180,7 +191,7 @@ export function createGitHubClient(options: ClientOptions = {}) {
       if (res.ok) return { body: await res.json(), rateLimit };
 
       if (isRateLimited(res, rateLimit)) {
-        await waitFor(retryDelayMs(res, rateLimit), `HTTP ${res.status}`);
+        await waitFor(retryDelayMs(res, rateLimit), `HTTP ${res.status}`, bucket);
         continue; // try again
       }
       const detail = await errorDetail(res);
@@ -222,5 +233,26 @@ export function createGitHubClient(options: ClientOptions = {}) {
     return { issues, totalCount, truncated, rateLimit };
   }
 
-  return { searchPage, searchIssues };
+  // Current state of ONE issue (for the notifier's "is it still available?" check).
+  // Uses the ordinary API bucket (5000/hour), not the search bucket. Returns null if the
+  // issue no longer exists or is no longer visible.
+  async function getIssueStatus(repo: string, issueNumber: number): Promise<IssueStatus | null> {
+    // The repo name comes from our own database, but it is going into a URL, so check its shape.
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isInteger(issueNumber) || issueNumber < 1) {
+      throw new Error("invalid repo or issue number");
+    }
+    try {
+      const { body } = await request(`https://api.github.com/repos/${repo}/issues/${issueNumber}`);
+      const data = body as { state?: string; assignee?: unknown; assignees?: unknown[] };
+      return {
+        state: data.state === "open" ? "open" : "closed",
+        assigned: Boolean(data.assignee) || (data.assignees?.length ?? 0) > 0,
+      };
+    } catch (err) {
+      if (err instanceof GitHubError && (err.status === 404 || err.status === 410)) return null;
+      throw err;
+    }
+  }
+
+  return { searchPage, searchIssues, getIssueStatus };
 }
